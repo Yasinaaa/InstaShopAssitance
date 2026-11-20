@@ -28,6 +28,7 @@ def test_host_chosen_by_token(settings):
 def test_startup_discovers_account_and_subscribes(settings, run):
     async def scenario():
         with respx.mock(assert_all_called=False) as mock:
+            mock.get(f"{FB}/debug_token").mock(return_value=httpx.Response(200, json={"data": {}}))
             discover = mock.get(f"{FB}/me/assigned_instagram_accounts").mock(
                 return_value=httpx.Response(200, json={"data": [{"id": BUSINESS, "username": "little_panda"}]})
             )
@@ -39,6 +40,33 @@ def test_startup_discovers_account_and_subscribes(settings, run):
                 await client.prepare()
             assert discover.called and client.account_id == BUSINESS
             assert subscribe.calls[0].request.url.params["subscribed_fields"] == "messages"
+
+    run(scenario())
+
+
+def test_wrong_ig_user_id_is_replaced_from_token(settings, run):
+    async def scenario():
+        with respx.mock(assert_all_called=False) as mock:
+            mock.get(f"{FB}/1144157828258637").mock(return_value=httpx.Response(400, json={"error": {}}))
+            mock.get(f"{FB}/debug_token").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={"data": {"granular_scopes": [
+                        {"scope": "ads_read", "target_ids": ["999"]},
+                        {"scope": "instagram_manage_messages", "target_ids": [BUSINESS]},
+                    ]}},
+                )
+            )
+            mock.get(f"{FB}/{BUSINESS}").mock(
+                return_value=httpx.Response(200, json={"id": BUSINESS, "username": "little_panda"})
+            )
+            subscribe = mock.post(f"{FB}/{BUSINESS}/subscribed_apps").mock(
+                return_value=httpx.Response(200, json={"success": True})
+            )
+            async with httpx.AsyncClient() as http:
+                client = InstagramClient(unified(settings, ig_user_id="1144157828258637"), http)
+                await client.prepare()
+            assert client.account_id == BUSINESS and subscribe.called
 
     run(scenario())
 

@@ -178,19 +178,61 @@ class InstagramClient:
 
     async def prepare(self) -> None:
         """При запуске: узнать ID аккаунта (для Unified login) и подписать его на вебхуки сообщений."""
-        if self.unified and not self.account_id:
+        if not self.unified:
+            return
+        if self.account_id and not await self.check_account(self.account_id):
+            log.warning(
+                "IG_USER_ID=%s не похож на аккаунт Instagram (нет доступа или неверный ID) — ищу ID сам",
+                self.account_id,
+            )
+            self.account_id = ""
+        if not self.account_id:
             self.account_id = await self._discover_account_id()
-            if self.account_id:
-                log.info("ID аккаунта Instagram: %s", self.account_id)
-            else:
-                log.warning(
-                    "Не удалось узнать ID аккаунта Instagram. Укажи IG_USER_ID или напиши магазину "
-                    "сообщение — ID придёт в вебхуке."
-                )
-        if self.unified and self.account_id:
+        if self.account_id:
+            log.info("ID аккаунта Instagram: %s", self.account_id)
             await self.subscribe_webhooks()
+        else:
+            log.warning(
+                "Не удалось узнать ID аккаунта Instagram. Запусти локально python -m scripts.check_instagram "
+                "или напиши магазину сообщение — ID придёт в вебхуке."
+            )
+
+    async def check_account(self, account_id: str) -> dict | None:
+        """Возвращает {id, username}, если по токену доступен такой аккаунт Instagram."""
+        try:
+            r = await self.http.get(
+                f"{self.base}/{account_id}", headers=self._auth(), params={"fields": "id,username"}
+            )
+        except httpx.HTTPError:
+            return None
+        data = r.json() if r.status_code == 200 else {}
+        return data if data.get("username") else None
+
+    async def token_account_ids(self) -> list[str]:
+        """ID аккаунтов Instagram, на которые выдан токен (из debug_token → granular_scopes)."""
+        try:
+            r = await self.http.get(
+                f"{self.base}/debug_token",
+                headers=self._auth(),
+                params={"input_token": self.settings.ig_access_token},
+            )
+        except httpx.HTTPError:
+            return []
+        if r.status_code != 200:
+            return []
+        ids: list[str] = []
+        for scope in r.json().get("data", {}).get("granular_scopes", []):
+            if scope.get("scope", "").startswith("instagram"):
+                for target in scope.get("target_ids", []):
+                    if str(target) not in ids:
+                        ids.append(str(target))
+        return ids
 
     async def _discover_account_id(self) -> str:
+        for candidate in await self.token_account_ids():
+            if account := await self.check_account(candidate):
+                log.info("Найден аккаунт Instagram @%s", account["username"])
+                return candidate
         attempts = [
             ("me/assigned_instagram_accounts", {"fields": "id,username"}),
             ("me/instagram_accounts", {"fields": "id,username"}),

@@ -24,6 +24,9 @@ from .sheets import CatalogStore, SheetsClient
 from .telegram import TelegramNotifier, esc, webhook_secret
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+# httpx пишет в лог полные адреса запросов, а у Telegram токен бота — часть адреса. Не логируем их.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("alfiya")
 
 
