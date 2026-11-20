@@ -24,6 +24,7 @@ def settings() -> Settings:
         ig_app_secret="secret",
         ig_verify_token="verify",
         gemini_api_key="GEMINI_KEY",
+        gemini_model="gemini-3.8-flash",
         gemini_fallback_model="",
         openai_api_key="",
         llm_order="openai,gemini",

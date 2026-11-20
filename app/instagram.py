@@ -15,7 +15,8 @@ from .config import Settings
 
 log = logging.getLogger(__name__)
 
-GRAPH = "https://graph.instagram.com"
+GRAPH_INSTAGRAM = "https://graph.instagram.com"  # Instagram login: токен IGAA…
+GRAPH_FACEBOOK = "https://graph.facebook.com"  # Unified login и Facebook login: токен EAA…
 MAX_TEXT = 1000  # лимит длины одного сообщения в Instagram
 
 
@@ -34,6 +35,7 @@ class SharedMedia:
 class IncomingMessage:
     mid: str
     customer_id: str  # IGSID клиента
+    business_id: str = ""  # ID аккаунта магазина (entry.id в вебхуке)
     text: str = ""
     images: list[str] = field(default_factory=list)
     audio: list[str] = field(default_factory=list)
@@ -78,6 +80,7 @@ def parse_webhook(payload: dict) -> list[IncomingMessage]:
             item = IncomingMessage(
                 mid=msg.get("mid", ""),
                 customer_id=customer,
+                business_id=business_id,
                 text=(msg.get("text") or "").strip(),
                 is_echo=is_echo,
                 timestamp=int(event.get("timestamp") or 0),
@@ -138,17 +141,92 @@ class InstagramClient:
     def __init__(self, settings: Settings, http: httpx.AsyncClient):
         self.settings = settings
         self.http = http
+        self.account_id = settings.ig_user_id
         self._media: dict[str, MediaInfo] = {}
         self._media_by_key: dict[str, MediaInfo] = {}
         self._media_loaded: float | None = None
         self._stories_loaded: float | None = None
 
     @property
+    def host(self) -> str:
+        if self.settings.graph_host:
+            host = self.settings.graph_host.rstrip("/")
+            return host if host.startswith("http") else f"https://{host}"
+        return GRAPH_FACEBOOK if self.settings.ig_access_token.startswith("EAA") else GRAPH_INSTAGRAM
+
+    @property
+    def unified(self) -> bool:
+        return "graph.facebook.com" in self.host
+
+    @property
     def base(self) -> str:
-        return f"{GRAPH}/{self.settings.graph_api_version}"
+        return f"{self.host}/{self.settings.graph_api_version}"
+
+    @property
+    def account(self) -> str:
+        """Путь аккаунта магазина. С токеном системного пользователя /me — это не аккаунт, нужен ID."""
+        return self.account_id or "me"
 
     def _auth(self) -> dict:
         return {"Authorization": f"Bearer {self.settings.ig_access_token}"}
+
+    def learn_account_id(self, business_id: str) -> None:
+        """ID аккаунта магазина приходит в каждом вебхуке — запоминаем, если не знали."""
+        if business_id and not self.account_id:
+            self.account_id = business_id
+            log.info("ID аккаунта Instagram: %s (из вебхука)", business_id)
+
+    async def prepare(self) -> None:
+        """При запуске: узнать ID аккаунта (для Unified login) и подписать его на вебхуки сообщений."""
+        if self.unified and not self.account_id:
+            self.account_id = await self._discover_account_id()
+            if self.account_id:
+                log.info("ID аккаунта Instagram: %s", self.account_id)
+            else:
+                log.warning(
+                    "Не удалось узнать ID аккаунта Instagram. Укажи IG_USER_ID или напиши магазину "
+                    "сообщение — ID придёт в вебхуке."
+                )
+        if self.unified and self.account_id:
+            await self.subscribe_webhooks()
+
+    async def _discover_account_id(self) -> str:
+        attempts = [
+            ("me/assigned_instagram_accounts", {"fields": "id,username"}),
+            ("me/instagram_accounts", {"fields": "id,username"}),
+            ("me/accounts", {"fields": "instagram_business_account{id,username}"}),
+        ]
+        for path, params in attempts:
+            try:
+                r = await self.http.get(f"{self.base}/{path}", headers=self._auth(), params=params)
+            except httpx.HTTPError:
+                continue
+            if r.status_code != 200:
+                continue
+            for item in r.json().get("data", []):
+                account = item.get("instagram_business_account") or item
+                if account.get("id"):
+                    if account.get("username"):
+                        log.info("Найден аккаунт Instagram @%s", account["username"])
+                    return str(account["id"])
+        return ""
+
+    async def subscribe_webhooks(self) -> bool:
+        """В Unified login подписка на вебхуки делается для каждого аккаунта отдельно."""
+        try:
+            r = await self.http.post(
+                f"{self.base}/{self.account_id}/subscribed_apps",
+                headers=self._auth(),
+                params={"subscribed_fields": "messages"},
+            )
+        except httpx.HTTPError as e:
+            log.warning("Подписка на вебхуки не удалась: %s", e)
+            return False
+        if r.status_code == 200 and r.json().get("success"):
+            log.info("Аккаунт Instagram подписан на вебхуки сообщений")
+            return True
+        log.warning("Подписка на вебхуки: %s %s", r.status_code, r.text[:300])
+        return False
 
     # --- отправка ---
 
@@ -157,7 +235,7 @@ class InstagramClient:
         mids = []
         for chunk in split_text(text):
             r = await self.http.post(
-                f"{self.base}/me/messages",
+                f"{self.base}/{self.account}/messages",
                 headers=self._auth(),
                 json={"recipient": {"id": recipient_id}, "message": {"text": chunk}},
             )
@@ -173,7 +251,7 @@ class InstagramClient:
         """typing_on / mark_seen — необязательные, ошибки игнорируем."""
         try:
             await self.http.post(
-                f"{self.base}/me/messages",
+                f"{self.base}/{self.account}/messages",
                 headers=self._auth(),
                 json={"recipient": {"id": recipient_id}, "sender_action": action},
             )
@@ -215,7 +293,7 @@ class InstagramClient:
         if not force and self._media_loaded is not None and time.monotonic() - self._media_loaded < 600:
             return
         self._media_loaded = time.monotonic()
-        url = f"{self.base}/me/media"
+        url = f"{self.base}/{self.account}/media"
         params = {"fields": "id,permalink,media_type,media_url,thumbnail_url,caption", "limit": 50}
         for _ in range(4):  # до 200 последних публикаций
             try:
@@ -239,7 +317,7 @@ class InstagramClient:
         self._stories_loaded = time.monotonic()
         try:
             r = await self.http.get(
-                f"{self.base}/me/stories",
+                f"{self.base}/{self.account}/stories",
                 headers=self._auth(),
                 params={"fields": "id,permalink,media_type,media_url,thumbnail_url"},
             )

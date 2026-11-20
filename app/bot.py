@@ -82,6 +82,8 @@ class Bot:
     async def on_message(self, msg: IncomingMessage) -> None:
         if msg.mid and not self.seen.add(msg.mid):
             return  # Meta повторно прислала то же событие
+        if self.instagram:
+            self.instagram.learn_account_id(msg.business_id)
         if msg.is_echo:
             self._on_echo(msg)
             return

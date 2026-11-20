@@ -113,6 +113,11 @@ class Settings:
     ig_app_secret: str = field(default_factory=lambda: _env("IG_APP_SECRET"))
     ig_verify_token: str = field(default_factory=lambda: _env("IG_VERIFY_TOKEN"))
     graph_api_version: str = field(default_factory=lambda: _env("GRAPH_API_VERSION", "v25.0"))
+    # ID профессионального аккаунта Instagram (нужен для Unified login; бот попробует узнать его сам)
+    ig_user_id: str = field(default_factory=lambda: _env("IG_USER_ID"))
+    # graph.facebook.com (Unified login, токен EAA…) или graph.instagram.com (Instagram login, токен IG…);
+    # пусто — определить по токену
+    graph_host: str = field(default_factory=lambda: _env("GRAPH_HOST"))
 
     # Gemini
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))

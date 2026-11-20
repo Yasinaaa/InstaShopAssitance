@@ -19,6 +19,8 @@ services:
         sync: false
       - key: IG_VERIFY_TOKEN
         generateValue: true
+      - key: IG_USER_ID
+        sync: false
       - key: OPENAI_API_KEY
         sync: false
       - key: GEMINI_API_KEY
@@ -32,4 +34,4 @@ services:
       - key: TELEGRAM_CHAT_ID
         sync: false
       - key: TELEGRAM_WEBHOOK_SECRET
-        generateValue: true
+        generateValue: true  # бот сам приведёт значение к формату, который принимает Telegram

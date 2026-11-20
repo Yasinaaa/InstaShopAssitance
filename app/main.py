@@ -67,6 +67,8 @@ def create_app(settings: Settings = default_settings) -> FastAPI:
             app.state.bot, app.state.telegram = bot, telegram
             await bot.handoff.restore()
             await telegram.setup_webhook()
+            if bot.instagram:
+                await bot.instagram.prepare()
             cleaner = asyncio.create_task(_cleanup_loop(bot))
             log.info("Алфия запущена")
             yield

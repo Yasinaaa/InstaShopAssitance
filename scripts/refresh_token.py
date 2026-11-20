@@ -14,6 +14,8 @@ from app.config import settings
 def main() -> None:
     if not settings.ig_access_token:
         raise SystemExit("IG_ACCESS_TOKEN не задан")
+    if settings.ig_access_token.startswith("EAA"):
+        raise SystemExit("Это токен системного пользователя (Unified login) — он бессрочный, продлевать не нужно.")
     r = httpx.get(
         "https://graph.instagram.com/refresh_access_token",
         params={"grant_type": "ig_refresh_token", "access_token": settings.ig_access_token},
