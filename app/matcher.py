@@ -55,6 +55,14 @@ def shrink_image(data: bytes, max_side: int = 512) -> bytes | None:
         return None
 
 
+def shop_post_not_in_catalog(what: str, caption: str) -> str:
+    extra = f" Подпись к публикации: «{caption.strip()[:200]}»." if caption and caption.strip() else ""
+    return (
+        f"Клиент прислал {what} самого магазина, но товара из неё нет в каталоге (таблицу ещё не заполнили).{extra} "
+        "Не говори, что такого товара нет: скажи, что уточнишь у старшего менеджера, и передай диалог (reason: other)."
+    )
+
+
 def make_collage(images: list[bytes], tile: int = TILE) -> bytes:
     """Склеивает фото товаров в одну картинку с номерами 1, 2, 3…
 
@@ -107,7 +115,11 @@ class ProductMatcher:
             elif key and key.startswith("highlight:"):
                 res.add("Клиент прислал ссылку на «Актуальное» — конкретный товар по ней не определить.")
             elif key:
-                res.add("Клиент прислал ссылку на публикацию, которой нет в каталоге.")
+                info = await self.instagram.media_by_key(key) if self.instagram else None
+                if info:
+                    res.add(shop_post_not_in_catalog("ссылку на публикацию", info.caption))
+                else:
+                    res.add("Клиент прислал ссылку на публикацию, которой нет в каталоге магазина.")
 
         for shared in msg.shared:
             await self._resolve_shared(shared, catalog, res)
@@ -145,35 +157,50 @@ class ProductMatcher:
 
         what = {"post": "публикацию", "reel": "рилс", "story_reply": "ответ на сториз магазина"}[shared.kind]
         # 1) ID публикации -> ссылка -> каталог
+        info = None
         if shared.media_id and self.instagram:
             info = await self.instagram.media_by_id(shared.media_id)
             if info and (product := catalog.by_key(info.key)):
                 res.add(f"Клиент прислал {what}: это товар {product_label(product)}.", product)
                 return
+        caption = (info.caption if info else "") or shared.title
         # 2) артикул в подписи к посту
-        found = catalog.find_articles_in_text(shared.title)
+        found = catalog.find_articles_in_text(caption)
         if len(found) == 1:
             res.add(f"Клиент прислал {what}: в подписи указан товар {product_label(found[0])}.", found[0])
             return
         # 3) сравнение картинки (у рилс по ссылке видео — не сравниваем)
         if shared.url and shared.kind != "reel":
             data = await self._download(shared.url)
-            if data:
-                await self._visual_match(data, catalog, res, source=what)
+            if data and await self._visual_match(data, catalog, res, source=what, report_failure=not info):
                 return
-        res.add(f"Клиент прислал {what}, но товар определить не удалось.")
+        if info:
+            # публикация магазина есть, а в таблице её нет — не говорим «нет такого товара»
+            res.add(shop_post_not_in_catalog(what, caption))
+        elif not res.notes or not res.notes[-1].startswith(f"Клиент прислал {what}"):
+            extra = f" Подпись к публикации: «{caption[:200]}»." if caption else ""
+            res.add(f"Клиент прислал {what}, но товар определить не удалось.{extra}")
 
     # ---------- сравнение картинок ----------
 
-    async def _visual_match(self, data: bytes, catalog: Catalog, res: Resolution, source: str) -> None:
+    async def _visual_match(
+        self, data: bytes, catalog: Catalog, res: Resolution, source: str, report_failure: bool = True
+    ) -> bool:
+        """Сопоставляет картинку с фото товаров. True — товар найден (заметка добавлена)."""
         client_img = shrink_image(data)
         if client_img is None:
-            res.add(f"Клиент прислал {source}, но это не картинка.")
-            return
+            if report_failure:
+                res.add(f"Клиент прислал {source}, но это не картинка.")
+            return False
 
         candidates = await self._candidates(catalog)
+        if not candidates:
+            # без эталонных фото модель может только гадать — не просим её об этом
+            if report_failure:
+                res.add(f"Клиент прислал {source}, но фото товаров для сравнения нет — товар определить не удалось.")
+            return False
         parts = [text_part("Изображение от клиента:"), image_part(client_img)]
-        with_images = {product.article for product, _ in candidates}
+        with_images = {id(product) for product, _ in candidates}
         if candidates:
             listing = "\n".join(
                 f"{i}. {p.article}: {p.name}; цвета: {', '.join(p.colors) or '—'}"
@@ -181,7 +208,7 @@ class ProductMatcher:
             )
             parts.append(text_part("Коллаж с фото товаров магазина. Номер на фото — номер в списке:\n" + listing))
             parts.append(image_part(make_collage([ref for _, ref in candidates])))
-        rest = [f"{p.article}: {p.name}" for p in catalog.products if p.article not in with_images]
+        rest = [f"{p.article}: {p.name}" for p in catalog.products if id(p) not in with_images]
         if rest:
             parts.append(text_part("Товары без фото (сопоставляй только по тексту на изображении):\n" + "\n".join(rest)))
 
@@ -189,22 +216,35 @@ class ProductMatcher:
             answer = await self.llm.generate_json(parts, system=self._visual_prompt)
         except LLMError:
             log.exception("Ошибка сравнения картинок")
-            res.add(f"Клиент прислал {source}, но распознать товар сейчас не получилось.")
-            return
+            if report_failure:
+                res.add(f"Клиент прислал {source}, но распознать товар сейчас не получилось.")
+            return False
 
-        product = catalog.get(str(answer.get("article") or ""))
+        # по номеру клетки коллажа товар определяется однозначно, даже если артикулы повторяются
+        product = None
+        try:
+            number = int(answer.get("number"))
+            if 1 <= number <= len(candidates):
+                product = candidates[number - 1][0]
+        except (TypeError, ValueError):
+            pass
+        if product is None:
+            product = catalog.get(str(answer.get("article") or ""))
         confidence = str(answer.get("confidence", "low")).lower()
         description = str(answer.get("description", "")).strip()
         if product and confidence == "high":
             res.add(f"Клиент прислал {source}: на нём товар {product_label(product)}.", product)
-        elif product and confidence == "medium":
+            return True
+        if product and confidence == "medium":
             res.add(
                 f"Клиент прислал {source}: похоже на {product_label(product)}, но не точно — уточни у клиента.",
                 product,
             )
-        else:
+            return True
+        if report_failure:
             extra = f" На изображении: {description}." if description else ""
             res.add(f"Клиент прислал {source}, но товар из каталога определить не удалось.{extra}")
+        return False
 
     async def _candidates(self, catalog: Catalog) -> list[tuple[Product, bytes]]:
         """Эталонные фото товаров: из публикаций магазина или из локальной папки."""

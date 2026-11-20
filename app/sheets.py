@@ -111,6 +111,12 @@ class CatalogStore:
                 self._catalog = Catalog(parse_rows(rows))
                 self._loaded_at = time.monotonic()
                 log.info("Каталог загружен: %d товаров", len(self._catalog.products))
+                for article, names in self._catalog.duplicates.items():
+                    log.warning(
+                        "В таблице артикул %s стоит у разных товаров: %s — дай каждому свой артикул",
+                        article,
+                        ", ".join(names),
+                    )
             except Exception:
                 log.exception("Не удалось загрузить каталог")
                 if self._catalog is None:

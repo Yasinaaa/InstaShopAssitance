@@ -146,15 +146,25 @@ def parse_rows(rows: list[list[str]]) -> list[Product]:
             return ""
         return str(row[idx]).strip()
 
-    products: dict[str, Product] = {}
+    # Товар = артикул + название. Если у разных вещей по ошибке один артикул,
+    # они не склеиваются в один товар, а остаются отдельными (и попадают в предупреждения).
+    products: dict[tuple[str, str], Product] = {}
+    first_by_article: dict[str, Product] = {}
     for row in rows[1:]:
         article = cell(row, "article") or cell(row, "name")
         if not article:
             continue
-        product = products.get(article)
+        name = cell(row, "name")
+        if name:
+            key = (article, name.lower())
+            product = products.get(key)
+        else:
+            product = first_by_article.get(article)  # вариант без названия — к уже известному товару
+            key = (article, product.name.lower() if product else article.lower())
         if product is None:
-            product = Product(article=article, name=cell(row, "name") or article)
-            products[article] = product
+            product = Product(article=article, name=name or article)
+            products[key] = product
+            first_by_article.setdefault(article, product)
         if not product.composition:
             product.composition = cell(row, "composition")
         for url in extract_links(cell(row, "links")):
@@ -171,9 +181,18 @@ def parse_rows(rows: list[list[str]]) -> list[Product]:
     return list(products.values())
 
 
+def duplicate_articles(products: list[Product]) -> dict[str, list[str]]:
+    """Артикулы, которые стоят у разных товаров: {артикул: [названия]}."""
+    names: dict[str, list[str]] = {}
+    for p in products:
+        names.setdefault(p.article, []).append(p.name)
+    return {article: n for article, n in names.items() if len(n) > 1}
+
+
 class Catalog:
     def __init__(self, products: list[Product]):
         self.products = products
+        self.duplicates = duplicate_articles(products)
         self._by_article = {p.article.lower(): p for p in products}
         self._by_key: dict[str, Product] = {}
         for p in products:
@@ -208,6 +227,8 @@ class Catalog:
         lines = []
         for p in self.products:
             head = f"{p.article} | {p.name}"
+            if p.article in self.duplicates:
+                head += " (этот артикул по ошибке стоит у нескольких товаров — называй товар по названию)"
             if p.composition:
                 head += f" | состав: {p.composition}"
             lines.append(head)
