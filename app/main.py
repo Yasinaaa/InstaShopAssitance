@@ -21,7 +21,7 @@ from .handoff import REASONS, HandoffManager
 from .instagram import InstagramClient, parse_webhook, verify_signature
 from .matcher import ProductMatcher
 from .sheets import CatalogStore, SheetsClient
-from .telegram import TelegramNotifier, esc
+from .telegram import TelegramNotifier, esc, webhook_secret
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("alfiya")
@@ -107,8 +107,9 @@ def create_app(settings: Settings = default_settings) -> FastAPI:
 
     @app.post("/webhook/telegram")
     async def telegram_webhook(request: Request):
-        if settings.telegram_webhook_secret and (
-            request.headers.get("x-telegram-bot-api-secret-token") != settings.telegram_webhook_secret
+        secret = webhook_secret(settings.telegram_webhook_secret)
+        if secret and (
+            request.headers.get("x-telegram-bot-api-secret-token") != secret
         ):
             return Response(status_code=401)
         update = await request.json()

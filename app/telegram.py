@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import logging
+import re
 
 import httpx
 
@@ -61,9 +63,20 @@ class TelegramNotifier:
             "url": f"{self.settings.public_url}/webhook/telegram",
             "allowed_updates": ["message", "callback_query"],
         }
-        if self.settings.telegram_webhook_secret:
-            payload["secret_token"] = self.settings.telegram_webhook_secret
+        if secret := webhook_secret(self.settings.telegram_webhook_secret):
+            payload["secret_token"] = secret
         await self.call("setWebhook", payload)
+
+
+def webhook_secret(value: str) -> str:
+    """Telegram разрешает в секрете только A-Z, a-z, 0-9, _ и - (до 256 символов).
+
+    Если в значении есть другие символы (Render может сгенерировать + / =),
+    используем его SHA-256 — так же и при проверке входящих запросов.
+    """
+    if not value or re.fullmatch(r"[A-Za-z0-9_-]{1,256}", value):
+        return value
+    return hashlib.sha256(value.encode()).hexdigest()
 
 
 def esc(text: str) -> str:

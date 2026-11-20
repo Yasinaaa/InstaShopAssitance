@@ -25,3 +25,19 @@ def test_webhook_verification_and_signature(settings):
         assert client.post("/webhook/telegram", json={}).status_code == 401
         assert client.get("/health").json() == {"status": "ok"}
         assert "Политика" in client.get("/privacy").text
+
+
+def test_telegram_secret_with_illegal_chars(settings):
+    import dataclasses
+
+    from app.telegram import webhook_secret
+
+    assert webhook_secret("abc_DEF-123") == "abc_DEF-123"
+    weird = "a+b/c=="
+    safe = webhook_secret(weird)
+    assert len(safe) == 64 and safe.isalnum()
+
+    app = create_app(dataclasses.replace(settings, telegram_webhook_secret=weird))
+    with TestClient(app) as client:
+        assert client.post("/webhook/telegram", json={}, headers={"x-telegram-bot-api-secret-token": weird}).status_code == 401
+        assert client.post("/webhook/telegram", json={}, headers={"x-telegram-bot-api-secret-token": safe}).status_code == 200
